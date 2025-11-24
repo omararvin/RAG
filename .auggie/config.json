@@ -1,0 +1,123 @@
+{
+  "name": "multimodal-rag-system",
+  "version": "1.0.0",
+  "description": "Production-ready multi-modal RAG system with PDF, video, and web ingestion",
+  "tools": [
+    {
+      "name": "ingest_resource",
+      "description": "Ingest a PDF, video, or web URL into the RAG system. Processes the resource, extracts content, creates semantic chunks, generates embeddings, and stores them in the vector database.",
+      "command": "tsx src/tools/ingest_tool.ts",
+      "parameters": {
+        "resource_path": {
+          "type": "string",
+          "description": "Path to the resource (file path for PDF/video, URL for web)",
+          "required": true
+        },
+        "resource_type": {
+          "type": "string",
+          "description": "Type of resource to ingest",
+          "enum": ["pdf", "video", "web"],
+          "required": true
+        }
+      },
+      "examples": [
+        {
+          "description": "Ingest a PDF document",
+          "command": "tsx src/tools/ingest_tool.ts ./data/raw/document.pdf pdf"
+        },
+        {
+          "description": "Ingest a video file",
+          "command": "tsx src/tools/ingest_tool.ts ./data/raw/lecture.mp4 video"
+        },
+        {
+          "description": "Ingest a web article",
+          "command": "tsx src/tools/ingest_tool.ts https://example.com/article web"
+        }
+      ]
+    },
+    {
+      "name": "search_knowledge",
+      "description": "Search the knowledge base for relevant information. Uses hybrid search (vector + BM25) with reranking to find the most relevant chunks.",
+      "command": "tsx src/tools/search_tool.ts",
+      "parameters": {
+        "query": {
+          "type": "string",
+          "description": "Search query",
+          "required": true
+        },
+        "top_k": {
+          "type": "number",
+          "description": "Number of results to return (default: 5)",
+          "required": false
+        },
+        "source_types": {
+          "type": "string",
+          "description": "Comma-separated list of source types to filter by (pdf,video,web)",
+          "required": false
+        }
+      },
+      "examples": [
+        {
+          "description": "Search for information about RAG",
+          "command": "tsx src/tools/search_tool.ts \"What is RAG?\""
+        },
+        {
+          "description": "Search with custom top_k",
+          "command": "tsx src/tools/search_tool.ts \"machine learning\" 10"
+        },
+        {
+          "description": "Search only PDF sources",
+          "command": "tsx src/tools/search_tool.ts \"neural networks\" 5 pdf"
+        }
+      ]
+    },
+    {
+      "name": "answer_question",
+      "description": "Answer a question using RAG. Retrieves relevant context from the knowledge base and generates a comprehensive answer with citations using Claude 3.5 Sonnet.",
+      "command": "tsx src/tools/answer_tool.ts",
+      "parameters": {
+        "question": {
+          "type": "string",
+          "description": "Question to answer",
+          "required": true
+        },
+        "top_k": {
+          "type": "number",
+          "description": "Number of sources to retrieve (default: 5)",
+          "required": false
+        },
+        "source_types": {
+          "type": "string",
+          "description": "Comma-separated list of source types to filter by (pdf,video,web)",
+          "required": false
+        }
+      },
+      "examples": [
+        {
+          "description": "Answer a question",
+          "command": "tsx src/tools/answer_tool.ts \"What are the benefits of RAG?\""
+        },
+        {
+          "description": "Answer with more sources",
+          "command": "tsx src/tools/answer_tool.ts \"Explain transformers\" 10"
+        },
+        {
+          "description": "Answer using only video sources",
+          "command": "tsx src/tools/answer_tool.ts \"How does attention work?\" 5 video"
+        }
+      ]
+    }
+  ],
+  "automation": {
+    "batch_ingest": {
+      "description": "Batch ingest all PDFs in a directory",
+      "command": "find ./data/raw -name '*.pdf' -exec tsx src/tools/ingest_tool.ts {} pdf \\;"
+    },
+    "scheduled_web_scrape": {
+      "description": "Re-scrape web sources weekly (requires cron setup)",
+      "schedule": "0 0 * * 0",
+      "command": "tsx scripts/rescrape_web_sources.ts"
+    }
+  }
+}
+

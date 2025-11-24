@@ -1,0 +1,47 @@
+{
+  "name": "multimodal-rag-system",
+  "version": "1.0.0",
+  "description": "Production-ready multi-modal RAG system with PDF, video, and web ingestion",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "test": "vitest",
+    "test:ui": "vitest --ui",
+    "ingest": "tsx src/tools/ingest_tool.ts",
+    "search": "tsx src/tools/search_tool.ts",
+    "answer": "tsx src/tools/answer_tool.ts"
+  },
+  "keywords": [
+    "RAG",
+    "multi-modal",
+    "AI",
+    "embeddings",
+    "vector-search",
+    "auggie"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.20.0",
+    "@qdrant/js-client-rest": "^1.8.0",
+    "axios": "^1.6.0",
+    "cheerio": "^1.0.0-rc.12",
+    "dotenv": "^16.4.0",
+    "fluent-ffmpeg": "^2.1.2",
+    "openai": "^4.0.0",
+    "pdf-parse": "^1.1.1",
+    "zod": "^3.22.0"
+  },
+  "devDependencies": {
+    "@types/fluent-ffmpeg": "^2.1.24",
+    "@types/node": "^20.0.0",
+    "@types/pdf-parse": "^1.1.4",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.0",
+    "vitest": "^1.0.0"
+  }
+}
+
