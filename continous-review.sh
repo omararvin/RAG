@@ -1,7 +1,7 @@
 #!/bin/bash
 # continuous-review.sh
 
-counter=3
+counter=1
 
 # Run continuous loop with Auggie
 echo "Starting continuous code review with Auggie CLI..."
