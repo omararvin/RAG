@@ -4,9 +4,18 @@
  */
 
 import { QdrantClient } from '@qdrant/js-client-rest';
-import type { Chunk, VectorSearchOptions, SearchResult } from '../types/index.js';
+import type {
+  Chunk,
+  VectorSearchOptions,
+  SearchResult,
+  VectorSearchFilter,
+  QdrantFilter,
+  QdrantCondition,
+  VectorStoreStats
+} from '../types/index.js';
 import { config } from '../utils/config.js';
 import { logger } from '../utils/logger.js';
+import { VectorStoreError } from '../utils/errors.js';
 
 export class VectorStore {
   private client: QdrantClient;
@@ -30,12 +39,18 @@ export class VectorStore {
       const exists = collections.collections.some(c => c.name === this.collectionName);
 
       if (!exists) {
-        logger.info(`Creating collection: ${this.collectionName}`);
-        
+        logger.info(`Creating collection with hybrid search support: ${this.collectionName}`);
+
         await this.client.createCollection(this.collectionName, {
           vectors: {
             size: 1024, // jina-embeddings-v3 dimension
             distance: 'Cosine',
+          },
+          sparse_vectors: {
+            text: {
+              // BM25 sparse vector with IDF modifier
+              modifier: 'idf',
+            },
           },
           optimizers_config: {
             default_segment_number: 2,
@@ -54,38 +69,53 @@ export class VectorStore {
           field_schema: 'datetime',
         });
 
-        logger.info(`Collection created: ${this.collectionName}`);
+        logger.info(`Collection created with hybrid search: ${this.collectionName}`);
       } else {
         logger.info(`Collection already exists: ${this.collectionName}`);
       }
     } catch (error) {
       logger.error('Error initializing vector store:', error);
-      throw error;
+      throw new VectorStoreError(
+        'Failed to initialize vector store',
+        { collectionName: this.collectionName },
+        error as Error
+      );
     }
   }
 
   /**
-   * Index chunks in the vector store
+   * Index chunks in the vector store with both dense and sparse vectors
    */
   async indexChunks(chunks: Chunk[]): Promise<void> {
     try {
-      logger.info(`Indexing ${chunks.length} chunks`);
+      logger.info(`Indexing ${chunks.length} chunks with hybrid vectors`);
 
-      // Prepare points for Qdrant
-      const points = chunks.map(chunk => ({
-        id: chunk.id,
-        vector: chunk.embedding!,
-        payload: {
-          text: chunk.text,
-          metadata: chunk.metadata,
-        },
-      }));
+      // Prepare points for Qdrant with both dense and sparse vectors
+      const points = chunks.map(chunk => {
+        const point: any = {
+          id: chunk.id,
+          vector: {
+            '': chunk.embedding!, // Default dense vector
+          },
+          payload: {
+            text: chunk.text,
+            metadata: chunk.metadata,
+          },
+        };
+
+        // Add sparse vector if available
+        if (chunk.sparseVector) {
+          point.vector.text = chunk.sparseVector;
+        }
+
+        return point;
+      });
 
       // Upsert points in batches
       const batchSize = 100;
       for (let i = 0; i < points.length; i += batchSize) {
         const batch = points.slice(i, i + batchSize);
-        
+
         await this.client.upsert(this.collectionName, {
           wait: true,
           points: batch,
@@ -94,15 +124,23 @@ export class VectorStore {
         logger.debug(`Indexed batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(points.length / batchSize)}`);
       }
 
-      logger.info(`Successfully indexed ${chunks.length} chunks`);
+      const withSparse = chunks.filter(c => c.sparseVector).length;
+      logger.info(`Successfully indexed ${chunks.length} chunks (${withSparse} with sparse vectors)`);
     } catch (error) {
       logger.error('Error indexing chunks:', error);
-      throw error;
+      throw new VectorStoreError(
+        'Failed to index chunks',
+        {
+          collectionName: this.collectionName,
+          chunkCount: chunks.length
+        },
+        error as Error
+      );
     }
   }
 
   /**
-   * Search for similar vectors
+   * Search for similar vectors (dense only)
    */
   async search(options: VectorSearchOptions): Promise<SearchResult[]> {
     try {
@@ -131,17 +169,87 @@ export class VectorStore {
       return results;
     } catch (error) {
       logger.error('Error searching vector store:', error);
-      throw error;
+      throw new VectorStoreError(
+        'Failed to search vector store',
+        {
+          collectionName: this.collectionName,
+          topK: options.topK
+        },
+        error as Error
+      );
+    }
+  }
+
+  /**
+   * Hybrid search with RRF (Reciprocal Rank Fusion)
+   * Combines dense vector search and sparse BM25 search
+   */
+  async hybridSearch(
+    denseQuery: number[],
+    sparseQuery: { indices: number[]; values: number[] },
+    topK: number = 10,
+    filter?: VectorSearchFilter
+  ): Promise<SearchResult[]> {
+    try {
+      logger.debug(`Performing hybrid search with RRF (topK: ${topK})`);
+
+      // Use Qdrant's native query API with prefetch and RRF fusion
+      const queryResult = await this.client.query(this.collectionName, {
+        prefetch: [
+          {
+            // Dense vector search
+            query: denseQuery,
+            using: '', // Default vector name
+            limit: topK * 2, // Fetch more for better fusion
+          },
+          {
+            // Sparse BM25 search
+            query: sparseQuery,
+            using: 'text',
+            limit: topK * 2,
+          },
+        ],
+        query: {
+          fusion: 'rrf', // Reciprocal Rank Fusion
+        },
+        limit: topK,
+        with_payload: true,
+        filter: filter ? this.buildFilter(filter) : undefined,
+      });
+
+      // Convert to SearchResult format
+      const results: SearchResult[] = queryResult.points.map(result => ({
+        chunk: {
+          id: result.id as string,
+          text: result.payload?.text as string,
+          metadata: result.payload?.metadata as any,
+          embedding: result.vector as number[] | undefined,
+        },
+        score: result.score ?? 0,
+      }));
+
+      logger.info(`Hybrid search returned ${results.length} results`);
+      return results;
+    } catch (error) {
+      logger.error('Error performing hybrid search:', error);
+      throw new VectorStoreError(
+        'Failed to perform hybrid search',
+        {
+          collectionName: this.collectionName,
+          topK
+        },
+        error as Error
+      );
     }
   }
 
   /**
    * Build Qdrant filter from options
    */
-  private buildFilter(filter: Record<string, any>): any {
-    const conditions: any[] = [];
+  private buildFilter(filter: VectorSearchFilter): QdrantFilter | undefined {
+    const conditions: QdrantCondition[] = [];
 
-    if (filter.sourceTypes && Array.isArray(filter.sourceTypes)) {
+    if (filter.sourceTypes && filter.sourceTypes.length > 0) {
       conditions.push({
         key: 'metadata.sourceType',
         match: {
@@ -160,7 +268,7 @@ export class VectorStore {
       });
     }
 
-    if (filter.specificSources && Array.isArray(filter.specificSources)) {
+    if (filter.specificSources && filter.specificSources.length > 0) {
       conditions.push({
         key: 'metadata.sourceId',
         match: {
@@ -191,24 +299,35 @@ export class VectorStore {
       logger.info(`Deleted chunks for source: ${sourceId}`);
     } catch (error) {
       logger.error(`Error deleting chunks for source ${sourceId}:`, error);
-      throw error;
+      throw new VectorStoreError(
+        'Failed to delete chunks by source ID',
+        {
+          collectionName: this.collectionName,
+          sourceId
+        },
+        error as Error
+      );
     }
   }
 
   /**
    * Get collection statistics
    */
-  async getStats(): Promise<any> {
+  async getStats(): Promise<VectorStoreStats> {
     try {
       const info = await this.client.getCollection(this.collectionName);
       return {
-        pointsCount: info.points_count,
-        segmentsCount: info.segments_count,
-        status: info.status,
+        pointsCount: info.points_count ?? 0,
+        segmentsCount: info.segments_count ?? 0,
+        status: info.status ?? 'unknown',
       };
     } catch (error) {
       logger.error('Error getting collection stats:', error);
-      throw error;
+      throw new VectorStoreError(
+        'Failed to get collection statistics',
+        { collectionName: this.collectionName },
+        error as Error
+      );
     }
   }
 }

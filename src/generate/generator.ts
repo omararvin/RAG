@@ -1,12 +1,15 @@
 /**
  * Generator - Generates responses using Claude 3.5 Sonnet with citations
+ * Supports both streaming and non-streaming responses
  */
 
 import Anthropic from '@anthropic-ai/sdk';
+import type { MessageStreamEvent } from '@anthropic-ai/sdk/resources/messages.js';
 import type { SearchResult, RAGResponse, Citation, GenerationOptions } from '../types/index.js';
 import { config } from '../utils/config.js';
 import { logger } from '../utils/logger.js';
 import { formatCitation } from '../utils/helpers.js';
+import { GenerationError } from '../utils/errors.js';
 
 export class Generator {
   private anthropic: Anthropic;
@@ -71,7 +74,15 @@ export class Generator {
       };
     } catch (error) {
       logger.error('Error generating response:', error);
-      throw error;
+      throw new GenerationError(
+        'Failed to generate response',
+        {
+          question,
+          searchResultsCount: searchResults.length,
+          model: this.model,
+        },
+        error as Error
+      );
     }
   }
 
@@ -143,6 +154,82 @@ Answer:`;
   }
 
   /**
+   * Generate a streaming response to a question using retrieved context
+   * @param onChunk - Callback function called for each chunk of text
+   */
+  async generateStream(
+    question: string,
+    searchResults: SearchResult[],
+    onChunk: (chunk: string) => void,
+    options: GenerationOptions = {}
+  ): Promise<RAGResponse> {
+    const startTime = Date.now();
+
+    try {
+      logger.info(`Generating streaming response for question: "${question}"`);
+
+      // Build context from search results
+      const context = this.buildContext(searchResults);
+
+      // Build prompt
+      const prompt = this.buildPrompt(question, context);
+
+      // Generate streaming response
+      const stream = await this.anthropic.messages.create({
+        model: this.model,
+        max_tokens: options.maxTokens || 4096,
+        temperature: options.temperature || 0.1,
+        stream: true,
+        messages: [
+          {
+            role: 'user',
+            content: prompt,
+          },
+        ],
+      });
+
+      let answer = '';
+
+      // Process stream
+      for await (const event of stream) {
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          const chunk = event.delta.text;
+          answer += chunk;
+          onChunk(chunk);
+        }
+      }
+
+      // Extract citations from answer
+      const citations = this.extractCitations(answer, searchResults);
+
+      const generationTime = Date.now() - startTime;
+      logger.info(`Generated streaming response in ${generationTime}ms`);
+
+      return {
+        answer,
+        sources: searchResults,
+        citations,
+        metadata: {
+          retrievalTime: 0, // Set by caller
+          generationTime,
+          totalTime: generationTime,
+        },
+      };
+    } catch (error) {
+      logger.error('Error generating streaming response:', error);
+      throw new GenerationError(
+        'Failed to generate streaming response',
+        {
+          question,
+          searchResultsCount: searchResults.length,
+          model: this.model,
+        },
+        error as Error
+      );
+    }
+  }
+
+  /**
    * Generate a summary of multiple documents
    */
   async summarize(searchResults: SearchResult[], options: GenerationOptions = {}): Promise<string> {
@@ -172,7 +259,14 @@ Summary:`;
       return response.content[0].type === 'text' ? response.content[0].text : '';
     } catch (error) {
       logger.error('Error generating summary:', error);
-      throw error;
+      throw new GenerationError(
+        'Failed to generate summary',
+        {
+          searchResultsCount: searchResults.length,
+          model: this.model,
+        },
+        error as Error
+      );
     }
   }
 }

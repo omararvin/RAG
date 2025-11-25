@@ -3,15 +3,22 @@
  * Coordinates ingestion, embedding, retrieval, and generation
  */
 
-import { PDFProcessor } from './ingest/pdf_processor.js';
-import { VideoProcessor } from './ingest/video_processor.js';
-import { WebScraper } from './ingest/web_scraper.js';
+import { PDFProcessor, type PDFProcessorOptions } from './ingest/pdf_processor.js';
+import { VideoProcessor, type VideoProcessorOptions } from './ingest/video_processor.js';
+import { WebScraper, type WebScraperOptions } from './ingest/web_scraper.js';
 import { Embedder } from './embed/embedder.js';
 import { VectorStore } from './embed/vector_store.js';
 import { Retriever } from './retrieve/retriever.js';
 import { Generator } from './generate/generator.js';
 import type { SourceType, IngestionResult, RAGResponse, RetrievalOptions, GenerationOptions } from './types/index.js';
 import { logger } from './utils/logger.js';
+import { calculateConfidence } from './utils/confidence.js';
+
+export interface MultiModalRAGOptions {
+  pdfProcessor?: PDFProcessorOptions;
+  videoProcessor?: VideoProcessorOptions;
+  webScraper?: WebScraperOptions;
+}
 
 export class MultiModalRAG {
   private pdfProcessor: PDFProcessor;
@@ -23,10 +30,10 @@ export class MultiModalRAG {
   private generator: Generator;
   private initialized: boolean = false;
 
-  constructor() {
-    this.pdfProcessor = new PDFProcessor();
-    this.videoProcessor = new VideoProcessor();
-    this.webScraper = new WebScraper();
+  constructor(options: MultiModalRAGOptions = {}) {
+    this.pdfProcessor = new PDFProcessor(options.pdfProcessor);
+    this.videoProcessor = new VideoProcessor(options.videoProcessor);
+    this.webScraper = new WebScraper(options.webScraper);
     this.embedder = new Embedder();
     this.vectorStore = new VectorStore();
     this.retriever = new Retriever(this.vectorStore, this.embedder);
@@ -122,11 +129,73 @@ export class MultiModalRAG {
     // Step 2: Generate response
     const response = await this.generator.generate(question, searchResults, generationOptions);
 
+    // Step 3: Calculate confidence score (with query for semantic alignment)
+    response.confidence = calculateConfidence(response, searchResults, question);
+
     // Update metadata
     response.metadata.retrievalTime = retrievalTime;
     response.metadata.totalTime = Date.now() - startTime;
 
-    logger.info(`Answer generated successfully in ${response.metadata.totalTime}ms`);
+    logger.info(`Answer generated successfully in ${response.metadata.totalTime}ms (confidence: ${response.confidence.level})`);
+
+    return response;
+  }
+
+  /**
+   * Answer a question using RAG with streaming response
+   * @param onChunk - Callback function called for each chunk of text
+   */
+  async answerStream(
+    question: string,
+    onChunk: (chunk: string) => void,
+    retrievalOptions?: RetrievalOptions,
+    generationOptions?: GenerationOptions
+  ): Promise<RAGResponse> {
+    await this.ensureInitialized();
+
+    const startTime = Date.now();
+
+    logger.info(`Answering question with streaming: "${question}"`);
+
+    // Step 1: Retrieve relevant chunks
+    const retrievalStart = Date.now();
+    const searchResults = await this.retriever.retrieve(question, retrievalOptions);
+    const retrievalTime = Date.now() - retrievalStart;
+
+    logger.info(`Retrieved ${searchResults.length} results in ${retrievalTime}ms`);
+
+    if (searchResults.length === 0) {
+      logger.warn('No relevant results found');
+      const noResultsMessage = 'I could not find any relevant information to answer your question.';
+      onChunk(noResultsMessage);
+      return {
+        answer: noResultsMessage,
+        sources: [],
+        citations: [],
+        metadata: {
+          retrievalTime,
+          generationTime: 0,
+          totalTime: Date.now() - startTime,
+        },
+      };
+    }
+
+    // Step 2: Generate streaming response
+    const response = await this.generator.generateStream(
+      question,
+      searchResults,
+      onChunk,
+      generationOptions
+    );
+
+    // Step 3: Calculate confidence score (with query for semantic alignment)
+    response.confidence = calculateConfidence(response, searchResults, question);
+
+    // Update metadata
+    response.metadata.retrievalTime = retrievalTime;
+    response.metadata.totalTime = Date.now() - startTime;
+
+    logger.info(`Streaming answer generated successfully in ${response.metadata.totalTime}ms (confidence: ${response.confidence.level})`);
 
     return response;
   }

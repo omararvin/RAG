@@ -1,7 +1,8 @@
 /**
  * Video Processor - Transcribes videos and creates temporal chunks
  * Uses Whisper for transcription and Claude for frame descriptions
- * 
+ * Supports parent-child chunking for improved context quality
+ *
  * Note: This implementation assumes you have:
  * 1. faster-whisper installed (Python): pip install faster-whisper
  * 2. FFmpeg installed: brew install ffmpeg (macOS) or apt-get install ffmpeg (Linux)
@@ -17,6 +18,7 @@ import type { Chunk, VideoMetadata, IngestionResult } from '../types/index.js';
 import { config } from '../utils/config.js';
 import { logger } from '../utils/logger.js';
 import { generateChunkId } from '../utils/helpers.js';
+import { ParentChildChunker, type ParentChildChunkerOptions } from './parent_child_chunker.js';
 
 const execAsync = promisify(exec);
 
@@ -31,15 +33,35 @@ interface FrameDescription {
   description: string;
 }
 
+export interface VideoProcessorOptions {
+  useParentChildChunking?: boolean;
+  parentChildOptions?: ParentChildChunkerOptions;
+}
+
 export class VideoProcessor {
   private chunkDuration: number;
   private anthropic: Anthropic;
+  private useParentChildChunking: boolean;
+  private parentChildChunker: ParentChildChunker;
 
-  constructor() {
+  constructor(options: VideoProcessorOptions = {}) {
     this.chunkDuration = config.chunking.video.chunkDuration;
     this.anthropic = new Anthropic({
       apiKey: config.anthropic.apiKey,
     });
+    this.useParentChildChunking = options.useParentChildChunking || false;
+
+    this.parentChildChunker = new ParentChildChunker(options.parentChildOptions || {
+      mode: 'full-doc', // Video transcripts work better with full-doc mode
+      parentChunkSize: 2048,
+      childChunkSize: 512,
+      respectSentences: true,
+      respectParagraphs: false, // Videos don't have paragraphs
+    });
+
+    if (this.useParentChildChunking) {
+      logger.info('Video Processor initialized with parent-child chunking enabled');
+    }
   }
 
   /**
@@ -212,6 +234,7 @@ export class VideoProcessor {
 
   /**
    * Create temporal chunks from transcript and frame descriptions
+   * Supports parent-child chunking for improved context quality
    */
   private async createChunks(
     transcript: TranscriptSegment[],
@@ -220,6 +243,12 @@ export class VideoProcessor {
     title: string,
     duration: number
   ): Promise<Chunk[]> {
+    // Use parent-child chunking if enabled
+    if (this.useParentChildChunking) {
+      return this.createParentChildChunks(transcript, frameDescriptions, filePath, title, duration);
+    }
+
+    // Traditional temporal chunking
     const chunks: Chunk[] = [];
     let chunkIndex = 0;
 
@@ -273,6 +302,71 @@ export class VideoProcessor {
     }
 
     return chunks;
+  }
+
+  /**
+   * Create parent-child chunks from video transcript
+   */
+  private async createParentChildChunks(
+    transcript: TranscriptSegment[],
+    frameDescriptions: FrameDescription[],
+    filePath: string,
+    title: string,
+    duration: number
+  ): Promise<Chunk[]> {
+    logger.debug('Using parent-child chunking for video');
+
+    // Combine all transcript segments into a single text
+    const fullTranscript = transcript.map(s => s.text).join(' ');
+
+    // Add frame descriptions
+    const frameText = frameDescriptions
+      .map(f => `[${Math.floor(f.timestamp)}s] ${f.description}`)
+      .join(' ');
+
+    const fullText = `Transcript: ${fullTranscript}\n\nVisual Context: ${frameText}`;
+
+    const baseMetadata: VideoMetadata = {
+      sourceType: 'video',
+      sourceId: filePath,
+      title,
+      timestampStart: 0,
+      timestampEnd: duration,
+      duration,
+      filePath,
+      chunkIndex: 0,
+      totalChunks: 0,
+      createdAt: new Date(),
+      frameDescription: frameDescriptions.map(f => f.description).join(' '),
+    };
+
+    const { parents, children } = await this.parentChildChunker.createHierarchy(fullText, baseMetadata);
+
+    // Convert parent and child chunks to regular Chunk format
+    const allChunks: Chunk[] = [];
+
+    // Add parent chunks
+    for (const parent of parents) {
+      allChunks.push({
+        id: parent.id,
+        text: parent.text,
+        metadata: parent.metadata,
+        childChunkIds: parent.childChunkIds,
+      });
+    }
+
+    // Add child chunks
+    for (const child of children) {
+      allChunks.push({
+        id: child.id,
+        text: child.text,
+        metadata: child.metadata,
+        parentChunkId: child.parentChunkId,
+      });
+    }
+
+    logger.info(`Created ${parents.length} parent chunks and ${children.length} child chunks`);
+    return allChunks;
   }
 
   /**

@@ -4,6 +4,8 @@
 
 import { config as dotenvConfig } from 'dotenv';
 import type { Config } from '../types/index.js';
+import { ConfigurationError } from './errors.js';
+import { validateApiKey } from './validation.js';
 
 // Load environment variables
 dotenvConfig();
@@ -11,7 +13,7 @@ dotenvConfig();
 function getEnvVar(key: string, defaultValue?: string): string {
   const value = process.env[key] || defaultValue;
   if (!value) {
-    throw new Error(`Missing required environment variable: ${key}`);
+    throw new ConfigurationError(`Missing required environment variable: ${key}`, { key });
   }
   return value;
 }
@@ -26,19 +28,32 @@ function getEnvVarNumber(key: string, defaultValue: number): number {
 }
 
 export function loadConfig(): Config {
+  // Load and validate API keys
+  const jinaApiKey = getEnvVar('JINA_API_KEY');
+  validateApiKey(jinaApiKey, 'Jina AI');
+
+  const anthropicApiKey = getEnvVar('ANTHROPIC_API_KEY');
+  validateApiKey(anthropicApiKey, 'Anthropic');
+
+  // Validate optional Qdrant API key if provided
+  const qdrantApiKey = getEnvVarOptional('QDRANT_API_KEY');
+  if (qdrantApiKey) {
+    validateApiKey(qdrantApiKey, 'Qdrant');
+  }
+
   return {
     jina: {
-      apiKey: getEnvVar('JINA_API_KEY'),
+      apiKey: jinaApiKey,
       embeddingModel: getEnvVar('EMBEDDING_MODEL', 'jina-embeddings-v3'),
       rerankerModel: getEnvVar('RERANKER_MODEL', 'jina-reranker-v3'),
     },
     anthropic: {
-      apiKey: getEnvVar('ANTHROPIC_API_KEY'),
+      apiKey: anthropicApiKey,
       model: getEnvVar('LLM_MODEL', 'claude-3-5-sonnet-20241022'),
     },
     qdrant: {
       url: getEnvVar('QDRANT_URL', 'http://localhost:6333'),
-      apiKey: getEnvVarOptional('QDRANT_API_KEY'),
+      apiKey: qdrantApiKey,
       collectionName: getEnvVar('QDRANT_COLLECTION_NAME', 'multimodal_rag'),
     },
     chunking: {

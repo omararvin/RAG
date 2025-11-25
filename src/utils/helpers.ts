@@ -21,17 +21,14 @@ export function formatCitation(metadata: ChunkMetadata): string {
   switch (metadata.sourceType) {
     case 'pdf':
       return `[${metadata.title}, p. ${metadata.pageNumber}]`;
-    
+
     case 'video':
       const startTime = formatTimestamp(metadata.timestampStart);
       const endTime = formatTimestamp(metadata.timestampEnd);
       return `[${metadata.title}, ${startTime}-${endTime}]`;
-    
+
     case 'web':
       return `[${metadata.title}](${metadata.url})`;
-    
-    default:
-      return `[${metadata.title}]`;
   }
 }
 
